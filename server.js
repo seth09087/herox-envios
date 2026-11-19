@@ -1,69 +1,135 @@
+
 const express = require("express");
 const path = require("path");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const AGENCIES_API = "https://api.shalom-api.lat/public/agencies/search";
+
+const AGENCIES_URL = "https://api.shalom-api.lat/public/agencies";
 
 app.use(express.static(path.join(__dirname, "public")));
 
-app.get("/api/agencies", async (req, res) => {
-  try {
-    const department = String(req.query.department || "").trim();
-    const q = String(req.query.q || "").trim();
+let agenciesCache = [];
+let lastSuccessfulUpdate = null;
+let refreshInProgress = null;
 
-    if (!department) {
-      return res.status(400).json({ error: "Selecciona un departamento." });
-    }
+function normalize(value) {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .trim();
+}
 
-    const params = new URLSearchParams();
-    const apiDepartment = department
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toUpperCase();
-    params.set("departamento", apiDepartment);
-    if (q) params.set("q", q);
-    params.set("per_page", "100");
+function extractAgencies(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (payload && Array.isArray(payload.data)) return payload.data;
+  if (payload && Array.isArray(payload.items)) return payload.items;
+  if (payload && Array.isArray(payload.agencies)) return payload.agencies;
+  return [];
+}
 
-    const upstream = await fetch(`${AGENCIES_API}?${params.toString()}`, {
-      headers: { "Accept": "application/json" },
-      signal: AbortSignal.timeout(12000)
-    });
+async function refreshCatalog() {
+  if (refreshInProgress) return refreshInProgress;
 
-    if (!upstream.ok) {
-      return res.status(502).json({
-        error: "El catálogo de agencias no respondió correctamente.",
-        upstreamStatus: upstream.status
+  refreshInProgress = (async () => {
+    try {
+      const response = await fetch(AGENCIES_URL, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(25000)
       });
+
+      if (!response.ok) {
+        throw new Error(`El catálogo respondió HTTP ${response.status}`);
+      }
+
+      const payload = await response.json();
+      const agencies = extractAgencies(payload);
+
+      if (!agencies.length) {
+        throw new Error("El catálogo respondió sin agencias.");
+      }
+
+      agenciesCache = agencies;
+      lastSuccessfulUpdate = new Date().toISOString();
+
+      console.log(`Catálogo HEROX actualizado: ${agenciesCache.length} agencias.`);
+      return true;
+    } catch (error) {
+      console.error("No se pudo actualizar el catálogo:", error.message);
+      return false;
+    } finally {
+      refreshInProgress = null;
     }
+  })();
 
-    const payload = await upstream.json();
-    const agencies = Array.isArray(payload) ? payload : (payload.data || payload.items || payload.agencies || []);
+  return refreshInProgress;
+}
 
-    // Normalize department names to avoid accent/case differences.
-    const normalize = (s) => String(s || "")
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toUpperCase()
-      .trim();
+refreshCatalog();
+setInterval(refreshCatalog, 3 * 60 * 60 * 1000);
 
-    const wantedDepartment = normalize(department);
-    const filtered = agencies.filter((agency) => {
-      const actualDepartment = normalize(agency.departamento || agency.departamento_nombre || "");
-      return actualDepartment && actualDepartment === wantedDepartment;
-    });
+app.get("/api/agencies", async (req, res) => {
+  const department = String(req.query.department || "").trim();
+  const query = String(req.query.q || "").trim();
 
-    res.set("Cache-Control", "public, max-age=300");
-    return res.json({ data: filtered, total: filtered.length });
-  } catch (error) {
-    console.error("Agency lookup failed:", error.message);
-    return res.status(502).json({
-      error: "No se pudo consultar el catálogo externo. Inténtalo nuevamente."
+  if (!department) {
+    return res.status(400).json({
+      error: "Selecciona un departamento."
     });
   }
+
+  if (!agenciesCache.length) {
+    await refreshCatalog();
+  }
+
+  if (!agenciesCache.length) {
+    return res.status(503).json({
+      error: "El catálogo de agencias no está disponible temporalmente. Inténtalo nuevamente."
+    });
+  }
+
+  const wantedDepartment = normalize(department);
+  const wantedQuery = normalize(query);
+
+  const filtered = agenciesCache.filter((agency) => {
+    const agencyDepartment = normalize(
+      agency.departamento || agency.departamento_nombre
+    );
+
+    if (agencyDepartment !== wantedDepartment) return false;
+    if (!wantedQuery) return true;
+
+    const searchableText = [
+      agency.nombre,
+      agency.lugar_over,
+      agency.zona,
+      agency.ter_zona,
+      agency.provincia,
+      agency.direccion,
+      agency.referencia,
+      agency.ter_abrebiatura
+    ].map(normalize).join(" ");
+
+    return searchableText.includes(wantedQuery);
+  });
+
+  res.set("Cache-Control", "no-store");
+
+  return res.json({
+    data: filtered,
+    total: filtered.length,
+    updatedAt: lastSuccessfulUpdate
+  });
 });
 
-app.get("/health", (_req, res) => res.json({ ok: true }));
+app.get("/health", (_req, res) => {
+  res.json({
+    ok: true,
+    agenciesLoaded: agenciesCache.length,
+    catalogUpdatedAt: lastSuccessfulUpdate
+  });
+});
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`HEROX server listening on port ${PORT}`);
