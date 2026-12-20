@@ -134,7 +134,7 @@ document.getElementById("backButton").addEventListener("click", () => {
 });
 
 function normalize(s) {
-  return (s || "").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").toLowerCase().trim();
+  return (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 }
 function agencyTitle(a) {
   return a.nombre || [a.departamento, a.provincia, a.zona, a.lugar_over].filter(Boolean).join(" / ") || "Agencia Shalom";
@@ -160,7 +160,7 @@ function renderResults(items) {
     const title = document.createElement("strong");
     title.textContent = agencyTitle(a);
     const address = document.createElement("span");
-    address.textContent = [agencyAddress(a), a.provincia, agencyDepartment(a)].filter(Boolean).join(" · ");
+    address.textContent = [agencyAddress(a), a.distrito, a.provincia, agencyDepartment(a)].filter(Boolean).join(" · ");
     b.append(title, address);
     b.addEventListener("click", () => {
       selectedAgency = a;
@@ -187,7 +187,7 @@ async function searchAgencies(q) {
     const params = new URLSearchParams();
     if (q && q.trim().length >= 2) params.set("q", q.trim());
     params.set("department", department);
-    params.set("per_page", "100");
+    params.set("per_page", "300");
     const url = API + "?" + params.toString();
     const response = await fetch(url, {signal: requestController.signal});
     if (!response.ok) throw new Error("HTTP " + response.status);
